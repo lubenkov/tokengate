@@ -2,15 +2,19 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from fastapi.responses import JSONResponse
+
+if TYPE_CHECKING:
+    from tokengate.limiter.base import Limits, RateLimitReason, Snapshot
 
 __all__ = [
     "AuthenticationError",
     "BadRequestError",
     "GatewayError",
     "ModelNotFoundError",
+    "RateLimitExceeded",
     "UpstreamUnavailableError",
 ]
 
@@ -83,3 +87,39 @@ class UpstreamUnavailableError(GatewayError):
 
     def __init__(self, message: str) -> None:
         super().__init__(message, headers={"Retry-After": "5"})
+
+
+class RateLimitExceeded(GatewayError):
+    status_code = 429
+
+    def __init__(
+        self,
+        *,
+        key_id: str,
+        reason: RateLimitReason,
+        retry_after: float,
+        limits: Limits,
+        snapshot: Snapshot,
+    ) -> None:
+        self.reason = reason
+        self.retry_after = max(0.0, retry_after)
+        self.limits = limits
+        self.snapshot = snapshot
+        self.key_id = key_id
+        if reason == "budget":
+            self.error_type = "insufficient_quota"
+            self.code = "insufficient_quota"
+            message = "The API key has exceeded its configured spending budget"
+        else:
+            self.error_type = "rate_limit_error"
+            self.code = "rate_limit_exceeded"
+            dimension = "requests per minute" if reason == "rpm" else "tokens per minute"
+            message = f"Rate limit exceeded for {dimension}"
+        headers = {
+            "Retry-After": str(max(1, math.ceil(self.retry_after))),
+            "X-RateLimit-Limit-Requests": str(limits.rpm),
+            "X-RateLimit-Limit-Tokens": str(limits.tpm),
+            "X-RateLimit-Remaining-Requests": str(snapshot.remaining_requests),
+            "X-RateLimit-Remaining-Tokens": str(snapshot.remaining_tokens),
+        }
+        super().__init__(message, headers=headers)
