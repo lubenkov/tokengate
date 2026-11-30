@@ -6,8 +6,11 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
+import uvicorn
+
 from tokengate import __version__
-from tokengate.config import ConfigError, load_config, summarize_config
+from tokengate.app import create_app
+from tokengate.config import Config, ConfigError, load_config, summarize_config
 
 __all__ = ["main"]
 
@@ -28,13 +31,16 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _check_config(path: Path) -> int:
-    try:
-        config = load_config(path)
-    except ConfigError as exc:
-        print(f"config error: {exc}", file=sys.stderr)
-        return 2
-    print(json.dumps(summarize_config(config), indent=2, sort_keys=True))
+def _serve(config: Config) -> int:
+    app = create_app(config)
+    uvicorn.run(
+        app,
+        host=config.server.host,
+        port=config.server.port,
+        log_config=None,
+        access_log=False,
+        lifespan="on",
+    )
     return 0
 
 
@@ -42,7 +48,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
     path = args.config_option or args.config_path or Path("config.yaml")
+    try:
+        config = load_config(path)
+    except ConfigError as exc:
+        print(f"config error: {exc}", file=sys.stderr)
+        return 2
     if args.check_config:
-        return _check_config(path)
-    parser.print_help()
-    return 2
+        print(json.dumps(summarize_config(config), indent=2, sort_keys=True))
+        return 0
+    return _serve(config)

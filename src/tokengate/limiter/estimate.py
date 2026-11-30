@@ -8,6 +8,7 @@ from typing import Any
 from tokengate.config import PricingConfig
 
 __all__ = [
+    "estimate_completion_tokens_from_choices",
     "estimate_content_tokens",
     "estimate_messages_tokens",
     "estimate_prompt_tokens",
@@ -84,6 +85,27 @@ def estimate_prompt_tokens(
     messages: Iterable[Mapping[str, Any]], tools: Any = None
 ) -> int:
     return estimate_messages_tokens(messages) + estimate_tools_tokens(tools)
+
+
+def estimate_completion_tokens_from_choices(choices: Any) -> int:
+    if not isinstance(choices, list):
+        return 0
+    total = 0
+    for choice in choices:
+        if not isinstance(choice, Mapping):
+            continue
+        message = choice.get("message")
+        if not isinstance(message, Mapping):
+            continue
+        total += estimate_content_tokens(message.get("content"))
+        tool_calls = message.get("tool_calls")
+        if isinstance(tool_calls, list):
+            for call in tool_calls:
+                if isinstance(call, Mapping):
+                    function = call.get("function")
+                    if isinstance(function, Mapping):
+                        total += estimate_text_tokens(str(function.get("arguments", "")))
+    return total
 
 
 def extract_usage(usage: Any) -> tuple[int, int] | None:
