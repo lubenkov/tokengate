@@ -1,0 +1,38 @@
+services:
+  gateway:
+    build: .
+    ports:
+      - "8080:8080"
+    environment:
+      TOKENGATE_KEY_ALPHA: "${TOKENGATE_KEY_ALPHA:-sk-local-alpha}"
+      TOKENGATE_KEY_BETA: "${TOKENGATE_KEY_BETA:-sk-local-beta}"
+      OPENAI_API_KEY: "${OPENAI_API_KEY:-sk-replace-me}"
+      OPENAI_BACKUP_API_KEY: "${OPENAI_BACKUP_API_KEY:-sk-replace-me}"
+    volumes:
+      - ./config.example.yaml:/app/config.example.yaml:ro
+
+  gateway-redis:
+    profiles: ["redis"]
+    build: .
+    ports:
+      - "8081:8080"
+    environment:
+      TOKENGATE_KEY_ALPHA: "${TOKENGATE_KEY_ALPHA:-sk-local-alpha}"
+      TOKENGATE_KEY_BETA: "${TOKENGATE_KEY_BETA:-sk-local-beta}"
+      OPENAI_API_KEY: "${OPENAI_API_KEY:-sk-replace-me}"
+      OPENAI_BACKUP_API_KEY: "${OPENAI_BACKUP_API_KEY:-sk-replace-me}"
+      REDIS_URL: "redis://redis:6379/0"
+    volumes:
+      - ./config.redis.example.yaml:/app/config.example.yaml:ro
+    depends_on:
+      redis:
+        condition: service_healthy
+
+  redis:
+    profiles: ["redis"]
+    image: redis:7-alpine
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20

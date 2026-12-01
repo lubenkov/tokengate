@@ -1,0 +1,76 @@
+server:
+  host: "0.0.0.0"
+  port: 8080
+  shutdown_timeout_seconds: 20
+  timeouts:
+    connect: 5
+    read: 120
+    write: 30
+    pool: 5
+  pool:
+    max_connections: 200
+    max_keepalive_connections: 50
+
+storage:
+  backend: redis
+  redis:
+    url: ${REDIS_URL}
+    prefix: tokengate
+    socket_timeout_seconds: 2
+    state_ttl_seconds: 86400
+
+logging:
+  level: INFO
+  format: json
+
+cache:
+  enabled: true
+  ttl_seconds: 300
+  max_entries: 1024
+
+circuit_breaker:
+  failure_threshold: 3
+  failure_ratio: 0.5
+  min_requests: 5
+  window_seconds: 30
+  cooldown_seconds: 15
+
+keys:
+  - id: team-alpha
+    key: ${TOKENGATE_KEY_ALPHA}
+    rpm: 60
+    tpm: 60000
+    daily_cost_usd: 5.0
+    total_cost_usd: 100.0
+  - id: team-beta
+    key: ${TOKENGATE_KEY_BETA}
+    rpm: 20
+    tpm: 20000
+    daily_cost_usd: 1.0
+    total_cost_usd: 25.0
+
+providers:
+  - name: openai-primary
+    base_url: https://api.openai.com
+    api_key: ${OPENAI_API_KEY}
+    inject_stream_options: true
+  - name: openai-backup
+    base_url: https://api.openai.com
+    api_key: ${OPENAI_BACKUP_API_KEY}
+    inject_stream_options: true
+
+models:
+  gpt-4o-mini:
+    providers: [openai-primary, openai-backup]
+    owned_by: openai
+    default_max_tokens: 1024
+    pricing:
+      input_per_1m: 0.15
+      output_per_1m: 0.60
+  gpt-4o:
+    providers: [openai-primary]
+    owned_by: openai
+    default_max_tokens: 2048
+    pricing:
+      input_per_1m: 2.50
+      output_per_1m: 10.00
