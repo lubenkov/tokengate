@@ -14,12 +14,12 @@ from tokengate.limiter.base import Lease, Limits, RateLimitReason, Snapshot
 
 __all__ = ["RedisRateLimiter"]
 
-WINDOW_MS = 60_000
+WINDOW_US = 60_000_000
 
 ACQUIRE_SCRIPT = """
 local key = KEYS[1]
 local t = redis.call('TIME')
-local now = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
+local now = (tonumber(t[1]) - 1700000000) * 1000000 + tonumber(t[2])
 
 local rpm_interval = tonumber(ARGV[1])
 local rpm_tau = tonumber(ARGV[2])
@@ -33,10 +33,13 @@ local day = ARGV[9]
 local daily_limit = tonumber(ARGV[10])
 local total_limit = tonumber(ARGV[11])
 local ttl = tonumber(ARGV[12])
-local day_retry_ms = tonumber(ARGV[13])
-local total_retry_ms = tonumber(ARGV[14])
+local day_retry_us = tonumber(ARGV[13])
+local total_retry_us = tonumber(ARGV[14])
 
-local state = redis.call('HMGET', key, 'rpm_tat', 'tpm_tat', 'day', 'daily_cost', 'total_cost')
+local state = redis.call(
+  'HMGET', key,
+  'rpm_tat_us', 'tpm_tat_us', 'day', 'daily_cost', 'total_cost'
+)
 local rpm_tat = tonumber(state[1]) or now
 local tpm_tat = tonumber(state[2]) or now
 local stored_day = state[3]
@@ -71,11 +74,11 @@ elseif tokens > 0 and tpm_available < tokens then
 elseif daily_limit >= 0 and daily + cost > daily_limit then
   allowed = 0
   reason = 3
-  wait = day_retry_ms
+  wait = day_retry_us
 elseif total_limit >= 0 and total + cost > total_limit then
   allowed = 0
   reason = 4
-  wait = total_retry_ms
+  wait = total_retry_us
 end
 
 if allowed == 1 then
@@ -89,8 +92,8 @@ if allowed == 1 then
   tpm_available = available(tpm_tat, tpm_tau, tpm_interval, tpm_burst)
   redis.call(
     'HSET', key,
-    'rpm_tat', rpm_tat,
-    'tpm_tat', tpm_tat,
+    'rpm_tat_us', rpm_tat,
+    'tpm_tat_us', tpm_tat,
     'day', stored_day,
     'daily_cost', daily,
     'total_cost', total
@@ -105,7 +108,7 @@ return {allowed, reason, wait, rpm_available, tpm_available}
 RECONCILE_SCRIPT = """
 local key = KEYS[1]
 local t = redis.call('TIME')
-local now = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
+local now = (tonumber(t[1]) - 1700000000) * 1000000 + tonumber(t[2])
 
 local tpm_interval = tonumber(ARGV[1])
 local tpm_tau = tonumber(ARGV[2])
@@ -118,7 +121,10 @@ local cost_delta = tonumber(ARGV[8])
 local ttl = tonumber(ARGV[9])
 local day = ARGV[10]
 
-local state = redis.call('HMGET', key, 'rpm_tat', 'tpm_tat', 'day', 'daily_cost', 'total_cost')
+local state = redis.call(
+  'HMGET', key,
+  'rpm_tat_us', 'tpm_tat_us', 'day', 'daily_cost', 'total_cost'
+)
 local rpm_tat = tonumber(state[1]) or now
 local tpm_tat = tonumber(state[2]) or now
 local stored_day = state[3]
@@ -141,8 +147,8 @@ if total < 0 then total = 0 end
 
 redis.call(
   'HSET', key,
-  'rpm_tat', rpm_tat,
-  'tpm_tat', tpm_tat,
+  'rpm_tat_us', rpm_tat,
+  'tpm_tat_us', tpm_tat,
   'day', stored_day,
   'daily_cost', daily,
   'total_cost', total
@@ -173,7 +179,7 @@ def _seconds_to_next_midnight(now: datetime) -> float:
 
 
 def _gcra_params(burst: int) -> tuple[int, int]:
-    interval = max(1, round(WINDOW_MS / burst))
+    interval = max(1, round(WINDOW_US / burst))
     return interval, (burst - 1) * interval
 
 
@@ -252,13 +258,13 @@ class RedisRateLimiter:
             daily_limit,
             total_limit,
             self._ttl,
-            int(_seconds_to_next_midnight(now) * 1000),
-            86_400_000,
+            int(_seconds_to_next_midnight(now) * 1_000_000),
+            86_400_000_000,
         ]
         raw = await self._eval("acquire", ACQUIRE_SCRIPT, self._state_key(key_id), args)
         allowed = bool(raw[0])
         reason_code = int(raw[1])
-        wait_ms = int(raw[2])
+        wait_us = int(raw[2])
         snapshot = Snapshot(remaining_requests=int(raw[3]), remaining_tokens=int(raw[4]))
         if not allowed:
             reasons: dict[int, RateLimitReason] = {
@@ -268,7 +274,7 @@ class RedisRateLimiter:
                 4: "budget",
             }
             reason = reasons.get(reason_code, "budget")
-            retry_after = math.ceil(wait_ms / 1000)
+            retry_after = math.ceil(wait_us / 1_000_000)
             raise RateLimitExceeded(
                 key_id=key_id,
                 reason=reason,

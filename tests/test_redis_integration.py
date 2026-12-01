@@ -95,6 +95,16 @@ async def test_ping(limiter: RedisRateLimiter) -> None:
     assert await limiter.ping() is True
 
 
+async def test_high_tpm_uses_microsecond_precision(limiter: RedisRateLimiter) -> None:
+    limits = Limits(rpm=1_000_000, tpm=200_000)
+    lease = await limiter.acquire("high-tpm", limits, 150_000, 0.0)
+    assert lease.snapshot.remaining_tokens == 50_000
+    with pytest.raises(RateLimitExceeded) as excinfo:
+        await limiter.acquire("high-tpm", limits, 60_000, 0.0)
+    assert excinfo.value.reason == "tpm"
+    assert 2.0 <= excinfo.value.retry_after <= 4.0
+
+
 async def test_state_keys_expire(limiter: RedisRateLimiter, admin: Redis) -> None:
     limits = Limits(rpm=100, tpm=10_000)
     await limiter.acquire("expiring", limits, 10, 0.0)

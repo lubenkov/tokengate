@@ -35,6 +35,7 @@ class SingleFlight(Generic[ResultT]):
         leader = flight is None
         if flight is None:
             future: asyncio.Future[ResultT] = asyncio.get_running_loop().create_future()
+            future.add_done_callback(_consume_exception)
             flight = _Flight(future=future)
             self._flights[key] = flight
             flight.task = asyncio.create_task(self._run(key, flight, fn))
@@ -81,3 +82,8 @@ class SingleFlight(Generic[ResultT]):
     def _forget(self, key: str, flight: _Flight[ResultT]) -> None:
         if self._flights.get(key) is flight:
             del self._flights[key]
+
+
+def _consume_exception(future: asyncio.Future[ResultT]) -> None:
+    if not future.cancelled():
+        future.exception()

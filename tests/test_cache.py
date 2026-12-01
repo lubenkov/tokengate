@@ -5,6 +5,7 @@ from collections.abc import AsyncIterator, Callable
 from typing import Any
 
 import httpx
+import pytest
 
 from tests.helpers import (
     AUTH_HEADERS,
@@ -140,3 +141,36 @@ def test_ttl_cache_expires_and_evicts() -> None:
     assert len(cache) == 2
     assert cache.get("b") is None
     assert cache.get("d") is not None
+
+
+async def test_leader_cancellation_still_charges_tokens_once() -> None:
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def slow_handler(request: httpx.Request) -> httpx.Response:
+        started.set()
+        await release.wait()
+        return httpx.Response(200, json=completion_payload())
+
+    limiter = RecordingLimiter()
+    app = build_app(slow_handler, limiter=limiter)
+    async with gateway_client(app) as client:
+        leader = asyncio.create_task(
+            client.post("/v1/chat/completions", json=REQUEST_BODY, headers=AUTH_HEADERS)
+        )
+        await started.wait()
+        follower = asyncio.create_task(
+            client.post("/v1/chat/completions", json=REQUEST_BODY, headers=AUTH_HEADERS)
+        )
+        await asyncio.sleep(0.05)
+        leader.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await leader
+        release.set()
+        response = await follower
+    assert response.status_code == 200
+    charged = [entry for entry in limiter.reconciles if entry[1] + entry[2] > 0]
+    assert len(charged) == 1
+    assert charged[0][1] == 10
+    assert charged[0][2] == 5
+    assert charged[0][3] == pytest.approx(20e-6)

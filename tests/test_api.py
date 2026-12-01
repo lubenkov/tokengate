@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from typing import Any
 
 import httpx
@@ -135,3 +136,53 @@ async def test_missing_auth_header_returns_401() -> None:
         response = await client.post("/v1/chat/completions", json=REQUEST)
     assert response.status_code == 401
     assert "sk-client" not in response.text
+
+
+async def test_nested_null_values_are_forwarded() -> None:
+    captured: dict[str, Any] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["body"] = json.loads(request.content)
+        return httpx.Response(200, json=completion_payload())
+
+    app = build_app(handler)
+    body: dict[str, Any] = {
+        "model": "test-model",
+        "temperature": 0,
+        "messages": [
+            {"role": "user", "content": "hello"},
+            {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [
+                    {
+                        "id": "call-1",
+                        "type": "function",
+                        "function": {"name": "f", "arguments": "{}"},
+                    }
+                ],
+            },
+        ],
+        "tools": [
+            {
+                "type": "function",
+                "function": {
+                    "name": "f",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {"x": {"type": "string", "default": None}},
+                    },
+                },
+            }
+        ],
+    }
+    async with gateway_client(app) as client:
+        response = await client.post("/v1/chat/completions", json=body, headers=AUTH_HEADERS)
+    assert response.status_code == 200
+    forwarded = captured["body"]
+    message = forwarded["messages"][1]
+    assert "content" in message
+    assert message["content"] is None
+    schema = forwarded["tools"][0]["function"]["parameters"]["properties"]["x"]
+    assert "default" in schema
+    assert schema["default"] is None

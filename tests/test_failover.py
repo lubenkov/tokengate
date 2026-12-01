@@ -138,6 +138,37 @@ async def test_streaming_failover_preserves_bytes() -> None:
     assert calls == ["primary.local", "backup.local"]
 
 
+class FailingBodyStream(httpx.AsyncByteStream):
+    def __init__(self) -> None:
+        self.closed = False
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        yield b'{"error":'
+        raise httpx.ReadError("connection reset while reading error body")
+
+    async def aclose(self) -> None:
+        self.closed = True
+
+
+async def test_error_body_read_failure_fails_over_and_closes() -> None:
+    calls: list[str] = []
+    primary_stream = FailingBodyStream()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.host)
+        if request.url.host == "primary.local":
+            return httpx.Response(503, stream=primary_stream)
+        return httpx.Response(200, json=completion_payload())
+
+    app = build_app(handler)
+    async with gateway_client(app) as client:
+        response = await client.post("/v1/chat/completions", json=REQUEST, headers=AUTH_HEADERS)
+    assert response.status_code == 200
+    assert response.headers["X-TokenGate-Provider"] == "backup"
+    assert primary_stream.closed is True
+    assert calls == ["primary.local", "backup.local"]
+
+
 async def test_stream_options_injected_once() -> None:
     captured: list[dict[str, Any]] = []
 

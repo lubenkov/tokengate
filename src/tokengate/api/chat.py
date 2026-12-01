@@ -320,7 +320,11 @@ async def _coalesced(
     model: str,
     prompt_estimate: int,
 ) -> tuple[CompletionResult, bool]:
+    produce_started = False
+
     async def produce() -> CompletionResult:
+        nonlocal produce_started
+        produce_started = True
         try:
             result = await _call_upstream(ctx, route, payload, model)
         except BaseException:
@@ -340,7 +344,8 @@ async def _coalesced(
     try:
         return await ctx.singleflight.do(cache_key, produce)
     except BaseException:
-        await account.settle(ctx, 0, 0, 0.0)
+        if not produce_started:
+            await account.settle(ctx, 0, 0, 0.0)
         raise
 
 

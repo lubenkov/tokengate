@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -95,15 +96,27 @@ class UpstreamRouter:
                 )
 
             if response.status_code in RETRYABLE_STATUS:
-                await self._read_capped(response, provider.max_error_body_bytes)
-                await response.aclose()
+                try:
+                    await self._read_capped(response, provider.max_error_body_bytes)
+                except (httpx.TimeoutException, httpx.TransportError):
+                    pass
+                finally:
+                    await self._close(response)
                 await breaker.record_failure()
                 failures.append(f"{provider_name}: HTTP {response.status_code}")
                 continue
 
-            body = await self._read_capped(response, provider.max_error_body_bytes)
+            try:
+                body = await self._read_capped(response, provider.max_error_body_bytes)
+            except (httpx.TimeoutException, httpx.TransportError) as exc:
+                await self._close(response)
+                await breaker.record_failure()
+                failures.append(
+                    f"{provider_name}: {type(exc).__name__} while reading error body"
+                )
+                continue
             content_type = response.headers.get("content-type", "application/json")
-            await response.aclose()
+            await self._close(response)
             await breaker.record_success()
             return ProviderRejection(
                 provider=provider_name,
@@ -145,6 +158,11 @@ class UpstreamRouter:
             headers=headers,
             **kwargs,
         )
+
+    @staticmethod
+    async def _close(response: httpx.Response) -> None:
+        with contextlib.suppress(Exception):
+            await response.aclose()
 
     @staticmethod
     async def _read_capped(response: httpx.Response, limit: int) -> bytes:
